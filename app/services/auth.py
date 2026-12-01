@@ -1,48 +1,78 @@
-from datetime import datetime, timedelta
 from fastapi import HTTPException, status
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
-from app.models.todo import User
-from app.schema.auth import RegisterRequest, LoginRequest
-from passlib.context import CryptContext
-from jose import jwt
 
-SECRET_KEY = "your-secret-key"
-ALGORITHM = "HS256"
+from app.core.security import create_access_token, hash_password, verify_password
+from app.models.todo import User, UserRole
+from app.schema.auth import RegisterRequest
 
-pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
-
-def hash_password(password: str) -> str:
-    return pwd_context.hash(password)
-
-def verify_password(plain_password: str, hashed_password: str) -> bool:
-    return pwd_context.verify(plain_password, hashed_password)
-
-def create_access_token(data: dict):
-    to_encode = data.copy()
-    expire = datetime.utcnow() + timedelta(minutes=60)
-    to_encode.update({"exp": expire})
-    encoded_jwt = jwt.encode(to_encode, SECRET_KEY, algorithm=ALGORITHM)
-    return encoded_jwt
 
 def register_user(db: Session, request: RegisterRequest):
-    existing_user = db.query(User).filter(User.email == request.email).first()
+    existing_user = (
+        db.query(User)
+        .filter((User.email == request.email) | (User.username == request.username))
+        .first()
+    )
     if existing_user:
-        raise HTTPException(status_code=400, detail="Email already registered")
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Email or username already registered",
+        )
 
     user = User(
         username=request.username,
         email=request.email,
-        password_hash=hash_password(request.password)
+        password_hash=hash_password(request.password),
+        role=UserRole.USER.value,
     )
     db.add(user)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Email or username already registered",
+        ) from exc
     db.refresh(user)
     return user
 
-def login_user(db: Session, request: LoginRequest):
-    user = db.query(User).filter(User.email == request.email).first()
-    if not user or not verify_password(request.password, user.password_hash):
-        raise HTTPException(status_code=401, detail="Invalid credentials")
 
-    token = create_access_token({"sub": str(user.id)})
+def authenticate_user(db: Session, username_or_email: str, password: str):
+    if len(password.encode("utf-8")) > 72:
+        return None
+
+    user = (
+        db.query(User)
+        .filter(
+            (User.email == username_or_email)
+            | (User.username == username_or_email)
+        )
+        .first()
+    )
+    if (
+        user is None
+        or not user.is_active
+        or not verify_password(password, user.password_hash)
+    ):
+        return None
+    return user
+
+
+def create_user_token(user: User) -> str:
+    if user.id is None:
+        raise RuntimeError("Cannot issue an access token for an unsaved user.")
+    return create_access_token(subject=user.id)
+
+
+def login_user(db: Session, username_or_email: str, password: str):
+    user = authenticate_user(db, username_or_email, password)
+    if user is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid credentials",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    token = create_user_token(user)
     return {"access_token": token, "token_type": "bearer"}

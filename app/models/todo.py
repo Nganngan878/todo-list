@@ -4,8 +4,18 @@
 
 import enum
 from datetime import datetime
+from enum import Enum
 
-from sqlalchemy import Boolean, Column, DateTime, Enum, ForeignKey, Integer, String, Text
+from sqlalchemy import (
+    Boolean,
+    Column,
+    DateTime,
+    Enum as SQLAlchemyEnum,
+    ForeignKey,
+    Integer,
+    String,
+    Text,
+)
 from sqlalchemy.orm import relationship
 
 from app.database.todo import Base
@@ -22,6 +32,11 @@ class Todo(Base):
     completed = Column(Boolean, nullable=False, default=False)
 
 
+class UserRole(str, Enum):
+    USER = "user"
+    ADMIN = "admin"
+
+
 class User(Base):
     __tablename__ = "users"
 
@@ -29,6 +44,12 @@ class User(Base):
     username = Column(String(50), unique=True, nullable=False, index=True)
     email = Column(String(100), unique=True, nullable=False, index=True)
     password_hash = Column(String(255), nullable=False)
+    role = Column(
+        String(20),
+        nullable=False,
+        default=UserRole.USER.value,
+        server_default=UserRole.USER.value,
+    )
     full_name = Column(String(100), nullable=True)
     avatar_url = Column(String(255), nullable=True)
     is_active = Column(Boolean, default=True, nullable=False)
@@ -75,8 +96,12 @@ class Task(Base):
     category_id = Column(Integer, ForeignKey("categories.id"), nullable=True, index=True)
     title = Column(String(200), nullable=False)
     description = Column(Text, nullable=True)
-    status = Column(Enum(TaskStatus), default=TaskStatus.pending, nullable=False)
-    priority = Column(Enum(TaskPriority), default=TaskPriority.medium, nullable=False)
+    status = Column(
+        SQLAlchemyEnum(TaskStatus), default=TaskStatus.pending, nullable=False
+    )
+    priority = Column(
+        SQLAlchemyEnum(TaskPriority), default=TaskPriority.medium, nullable=False
+    )
     due_date = Column(DateTime, nullable=True)
     completed_at = Column(DateTime, nullable=True)
     is_deleted = Column(Boolean, default=False, nullable=False)
@@ -86,7 +111,7 @@ class Task(Base):
     user = relationship("User", back_populates="tasks")
     category = relationship("Category", back_populates="tasks")
     task_tags = relationship("TaskTag", back_populates="task", cascade="all, delete-orphan")
-    tags = relationship("Tag", secondary="task_tags", back_populates="tasks")
+    tags = relationship("Tag", secondary="task_tags", back_populates="tasks", overlaps="task_tags")
 
 
 class Tag(Base):
@@ -100,7 +125,7 @@ class Tag(Base):
 
     user = relationship("User", back_populates="tags")
     task_tags = relationship("TaskTag", back_populates="tag", cascade="all, delete-orphan")
-    tasks = relationship("Task", secondary="task_tags", back_populates="tags")
+    tasks = relationship("Task", secondary="task_tags", back_populates="tags", overlaps="task_tags")
 
 
 class TaskTag(Base):
@@ -110,5 +135,5 @@ class TaskTag(Base):
     tag_id = Column(Integer, ForeignKey("tags.id"), primary_key=True)
     created_at = Column(DateTime, default=datetime.utcnow)
 
-    task = relationship("Task", back_populates="task_tags")
-    tag = relationship("Tag", back_populates="task_tags")
+    task = relationship("Task", back_populates="task_tags", overlaps="tags,tasks")
+    tag = relationship("Tag", back_populates="task_tags", overlaps="tags,tasks")
